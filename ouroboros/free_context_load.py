@@ -56,20 +56,25 @@ def apply_free_context_load(
     content = messages[system_at].get("content")
     if _has_marker(content):
         return messages
-    keep, source = _split_keep_and_source(content)
-    if len(source) < _MIN_SOURCE_CHARS:
-        return messages
     brief = accumulated_usage.get(BRIEF_KEY)
     lane = str(accumulated_usage.get(LANE_KEY) or "")
-    if not isinstance(brief, str):
+    # Later rounds already paid for the brief. Do not copy the long books again.
+    if isinstance(brief, str):
+        if not brief:
+            return messages
+        keep = _keep_blocks(content)
+    else:
+        keep, source = _split_keep_and_source(content)
+        if len(source) < _MIN_SOURCE_CHARS:
+            return messages
         brief, lane = _load_once(
             source, llm=llm, loader=loader, fallback_loader=fallback_loader, model=model,
             task_id=task_id, task_type=task_type, round_idx=round_idx, drive_logs=drive_logs,
         )
         accumulated_usage[BRIEF_KEY] = brief
         accumulated_usage[LANE_KEY] = lane
-    if not brief:
-        return messages
+        if not brief:
+            return messages
     swapped = list(messages)
     swapped[system_at] = _with_brief(keep, brief, lane or "free")
     return swapped
@@ -215,17 +220,35 @@ def _fallback_source(source: str) -> str:
     return source[:half] + "\n\nСередина исходного контекста опущена.\n\n" + source[-half:]
 
 
+def _content_blocks(content: Any) -> List[Any]:
+    if isinstance(content, list):
+        return content
+    return [{"type": "text", "text": str(content or "")}]
+
+
+def _keep_blocks(content: Any) -> List[Any]:
+    keep: List[Any] = []
+    for block in _content_blocks(content):
+        text = _block_text(block)
+        if not text or len(text) <= _KEEP_CHARS:
+            keep.append(block)
+    return keep
+
+
 def _split_keep_and_source(content: Any) -> tuple:
-    blocks = content if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
     keep: List[Any] = []
     source: List[str] = []
-    for block in blocks:
+    for block in _content_blocks(content):
         text = _block_text(block)
         if text and len(text) > _KEEP_CHARS:
             source.append(text)
         else:
             keep.append(block)
-    return keep, "\n\n".join(source)
+    return keep, _join_source(source)
+
+
+def _join_source(parts: List[str]) -> str:
+    return "\n\n".join(parts)
 
 
 def _with_brief(keep: List[Any], brief: str, lane: str) -> Dict[str, Any]:

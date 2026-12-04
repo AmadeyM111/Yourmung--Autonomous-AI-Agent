@@ -37,6 +37,21 @@ def test_free_load_keeps_short_blocks_and_user_text():
     assert usage[BRIEF_KEY].startswith("Хозяин запретил")
 
 
+def test_cached_brief_does_not_copy_the_long_source(monkeypatch):
+    def boom(_parts):
+        raise AssertionError("source join")
+
+    monkeypatch.setattr("ouroboros.free_context_load._join_source", boom)
+    usage = {BRIEF_KEY: "готовый бриф с запретом пуша и бюджетом"}
+
+    def loader(_source):
+        raise AssertionError("loader")
+
+    out = _apply(_messages(), usage, loader)
+    assert "готовый бриф" in out[0]["content"][-1]["text"]
+    assert out[1]["content"] == "вопрос хозяина"
+
+
 def test_second_round_reuses_brief_without_loader():
     usage = {BRIEF_KEY: "готовый бриф с запретом пуша и бюджетом"}
 
