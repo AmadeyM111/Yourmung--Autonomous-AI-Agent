@@ -13,3 +13,22 @@ One-time install on the server:
     systemctl daemon-reload && systemctl enable --now tg-socks yourmung-deploy.timer
 
 Release flow: work on `main`, then promote with `git push origin main:deploy` (fast-forward only). The server never follows `main` directly.
+
+### Group voice on the split Telegram bridge
+
+For the version with `telegram_plugin_support.py` and `_transcribe_voice`, run
+`python3 deploy/server/patch_group_voice.py "$DATA/skills/ouroboroshub/telegram-bridge/plugin.py"`
+after installation or replacement of the bridge and before its normal startup
+review. Use the installed source, never the runtime import cache. The newer
+parked-file bridge uses a different layout and is intentionally rejected.
+
+Set the Deepgram API key in private settings and include
+`-f docker-compose.deepgram.yml` last in the Compose command to opt into
+Deepgram for voice and audio files. Recreate the service to apply the environment.
+Verify review status and Telegram polling after restart.
+
+Unaddressed group voice notes are context only. Name the bot and request a
+summary or reply to a particular voice note. Context is scoped to chat and topic.
+Up to 256 recent notes stay in process memory, expire from retrieval after six
+hours and disappear on restart. Each request includes up to 32 notes and 48,000
+transcript characters. Timestamps are Moscow time. No historical Telegram fetch.

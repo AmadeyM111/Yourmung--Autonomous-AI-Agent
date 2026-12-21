@@ -1,0 +1,8 @@
+# Opt in to Deepgram for both Telegram voice and transcribe_audio.
+# Supply DEEPGRAM_API_KEY through the operator's settings or environment.
+services:
+  ouroboros:
+    environment:
+      TELEGRAM_STT_BACKEND: deepgram
+      TRANSCRIPTION_PROVIDER: deepgram
+      TRANSCRIPTION_DIARIZATION: provider
