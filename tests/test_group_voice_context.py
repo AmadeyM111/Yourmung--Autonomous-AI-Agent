@@ -31,8 +31,14 @@ def test_voice_batch():
 
 def test_patch_idempotent():
     source = '''def _make_poller(api):
-    async def poll():
-        for message in updates:
+    async def poller() -> None:
+        while True:
+            try:
+                updates = await client.get_updates(offset)
+                for update in updates[:max_updates]:
+                    pass
+            except Exception:
+                pass
             if voice:
                 if file_id:
                     if client:
@@ -47,3 +53,47 @@ def test_patch_idempotent():
     result = patch(source)
     assert patch(result) == result
     assert result.index("_remember_voice(message, text)") < result.index("_with_voices(message, safe_text)")
+
+
+def test_wait_then_collect_only_sender_and_topic(monkeypatch):
+    ctx = {}
+    exec(HELPERS, ctx)
+    clock = [0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    pending = {}
+    request = "Юрмунг, сделай саммари и поручения по голосовым"
+    msg = dict(message(10), text=request, **{"from": {"id": 42}})
+    update = dict(message=msg, update_id=90)
+    assert ctx["_arm_voice"](pending, update, request) == 60
+    due = lambda: list(ctx["_with_due"]([], pending, 20))
+    clock[0] = 50
+    assert not due()
+    for mid, instant in [(11, 51), (13, 64)]:
+        clock[0] = instant
+        note = dict(msg, message_id=mid)
+        assert ctx["_collect_voice"](pending, note)
+        ctx["_remember_voice"](note, f"note-{mid}")
+    for other in [dict(msg, message_thread_id=2), dict(msg, chat={"id": -2}),
+                  dict(msg, **{"from": {"id": 43}})]:
+        assert not ctx["_collect_voice"](pending, dict(other, message_id=12))
+    ctx["_remember_voice"](message(12), "foreign")
+    clock[0] = 78
+    assert not due()
+    clock[0] = 79
+    result, = due()
+    assert result["update_id"] == 90 and not due()
+    text = ctx["_with_voices"](msg, request, result["_voice_ids"])
+    assert text.index("note-11") < text.index("note-13") and "foreign" not in text
+
+
+def test_prior_fallback_and_reply():
+    ctx = {}
+    exec(HELPERS, ctx)
+    pending = {}
+    request = "Юрмунг, саммари голосовых"
+    msg = dict(message(10), text=request, **{"from": {"id": 42}})
+    ctx["_remember_voice"](message(1), "prior")
+    assert ctx["_arm_voice"](pending, dict(message=msg), request) == 15
+    assert "prior" in ctx["_with_voices"](msg, request, set())
+    msg["reply_to_message"] = dict(message(1), voice={})
+    assert not ctx["_arm_voice"]({}, dict(message=msg), request)

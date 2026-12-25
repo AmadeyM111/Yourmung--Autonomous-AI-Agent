@@ -7,9 +7,9 @@ TRANSCRIPTION_DIARIZATION=provider in the operator's Compose environment.
 from pathlib import Path
 import sys
 
-MARKER = "# YOURMUNG_GROUP_VOICE_V1"
+MARKER = "# YOURMUNG_GROUP_VOICE_V2"
 HELPERS = r'''
-# YOURMUNG_GROUP_VOICE_V1
+# YOURMUNG_GROUP_VOICE_V2
 import json as _voice_json
 import re as _voice_re
 import time as _voice_time
@@ -45,7 +45,57 @@ def _remember_voice(message, transcript):
         del _recent_voice[next(iter(_recent_voice))]
 
 
-def _with_voices(message, request):
+def _batch_key(msg):
+    sender = msg.get("sender_chat") or msg.get("from") or {}
+    return (*_voice_scope(msg), sender.get("id"))
+
+
+def _arm_voice(waiting, update, request):
+    msg = update["message"]
+    key = _batch_key(msg)
+    if (not key[2] or not msg.get("text") or msg.get("reply_to_message")
+            or not _explicitly_named(request)
+            or not _voice_re.search(r"голосов|войс|аудио|voice", request, _voice_re.I)):
+        return 0
+    _voice_prune()
+    prior = any(k[:2] == key[:2] and k[2] < msg["message_id"] for k in _recent_voice)
+    delay = 15 if prior else 60
+    waiting[key] = (update, _voice_time.monotonic() + delay, set())
+    return delay
+
+
+def _collect_voice(waiting, msg):
+    key = _batch_key(msg)
+    if key not in waiting:
+        return False
+    update, _, ids = waiting[key]
+    if msg["message_id"] <= update["message"]["message_id"]:
+        return False
+    ids.add(msg["message_id"])
+    waiting[key] = (update, _voice_time.monotonic() + 15, ids)
+    return True
+
+
+def _with_due(updates, waiting, limit):
+    yield from updates[:limit]
+    if len(updates) >= limit:
+        return
+    for key, (original, deadline, ids) in list(waiting.items()):
+        if deadline <= _voice_time.monotonic():
+            del waiting[key]
+            yield dict(original, _voice_ids=ids)
+
+
+async def _poll_voice(client, offset, waiting):
+    if not waiting:
+        return await client.get_updates(offset)
+    remaining = min(v[1] for v in waiting.values()) - _voice_time.monotonic()
+    timeout = max(0, min(20, int(remaining + 0.99)))
+    result = await client.call("getUpdates", data={"offset": offset, "timeout": timeout}, timeout=timeout+5)
+    return list(result.get("result") or [])
+
+
+def _with_voices(message, request, ids=None):
     _voice_prune()
     reply = message.get("reply_to_message") or {}
     target = reply.get("message_id") if reply.get("voice") else None
@@ -55,7 +105,7 @@ def _with_voices(message, request):
     ):
         return request
     rows = [(stamp, key[2], text) for key, (stamp, text) in _recent_voice.items()
-            if key[:2] == _voice_scope(message) and key[2] < message["message_id"]
+            if key[:2] == _voice_scope(message) and (key[2] in ids if ids else key[2] < message["message_id"])
             and (not target or target == key[2])]
     if not rows and not target and not _voice_re.search(r"голосов|войс|voice", request, _voice_re.I):
         return request
@@ -81,6 +131,9 @@ VOICE = r'''                                voice_text = await _transcribe_voice
                                 api.log("error", f"Voice transcription failed: {type(exc).__name__}")
                                 voice_text = ""
 
+                            if chat_id < 0 and _collect_voice(waiting, message):
+                                _remember_voice(message, voice_text or "")
+                                continue
                             if not voice_text:
                                 if chat_id < 0:
                                     _remember_voice(message, "")
@@ -100,7 +153,20 @@ VOICE = r'''                                voice_text = await _transcribe_voice
 GATE = '''                    if str(chat_id) != str(pinned_chat) and not _explicitly_named(safe_text or caption or text):
                         continue
                     if chat_id < 0 and not message.get("audio") and not message.get("document"):
-                        safe_text = _with_voices(message, safe_text)
+                        if "_voice_ids" in update:
+                            safe_text = _with_voices(message, safe_text, update["_voice_ids"])
+                        else:
+                            delay = _arm_voice(waiting, update, safe_text)
+                            if delay:
+                                try:
+                                    await client.call("sendMessage", data={
+                                        "chat_id": chat_id, "reply_to_message_id": message["message_id"],
+                                        "text": f"Жду голосовые {delay} сек. Подведу итог через 15 сек. после последнего.",
+                                    })
+                                except Exception:
+                                    api.log("warning", "Voice wait acknowledgement failed")
+                                continue
+                            safe_text = _with_voices(message, safe_text)
 
 '''
 
@@ -112,13 +178,26 @@ def patch(source):
     audio = "                    document_meta = message.get(\"document\") or {}"
     start = '                                api.log("info", "Transcribing audio via local Whisper backend...")'
     end = "                    # Translate commands to safe natural-language text."
-    for snippet in (anchor, audio, start, end):
+    if "# YOURMUNG_GROUP_VOICE_V1" in source:
+        a = source.index("# YOURMUNG_GROUP_VOICE_V1")
+        source = source[:a] + source[source.index(anchor):]
+        a = source.index("                                voice_text = await _transcribe_voice")
+        source = source[:a] + start + "\n" + source[source.index(end):]
+        a = source.index("                    if str(chat_id) != str(pinned_chat) and not _explicitly_named")
+        source = source[:a] + source[source.index(audio, a):]
+    poll = "                updates = await client.get_updates(offset)"
+    loop = "                for update in updates[:max_updates]:"
+    init = "    async def poller() -> None:"
+    for snippet in (anchor, audio, start, end, poll, loop, init):
         if source.count(snippet) != 1:
             raise ValueError(f"Unknown Telegram bridge layout at {snippet.strip()}")
     result = source[:source.index(start)] + VOICE + source[source.index(end):]
     if "# OUROBOROS_GROUP_NAME_GATE" in result:
         raise ValueError("Use the installed bridge source, not a modified import cache")
     result = result.replace(anchor, HELPERS + anchor).replace(audio, GATE + audio)
+    result = result.replace(init, init + "\n        waiting = {}")
+    result = result.replace(poll, "                updates = await _poll_voice(client, offset, waiting)")
+    result = result.replace(loop, "                for update in _with_due(updates, waiting, max_updates):")
     compile(result, "plugin.py", "exec")
     if len(result.encode()) > 65536:
         raise ValueError("Bridge exceeds review size limit")

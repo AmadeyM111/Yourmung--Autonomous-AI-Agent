@@ -32,3 +32,13 @@ summary or reply to a particular voice note. Context is scoped to chat and topic
 Up to 256 recent notes stay in process memory, expire from retrieval after six
 hours and disappear on restart. Each request includes up to 32 notes and 48,000
 transcript characters. Timestamps are Moscow time. No historical Telegram fetch.
+
+V2 also accepts an addressed group text such as “Юрмунг, сделай саммари
+по голосовым” before forwarding voice notes. The bot acknowledges the wait.
+It allows 60 seconds for the first note (15 if the topic has recent notes),
+then resets a 15-second quiet period after each transcription. New notes
+from the requester in that topic take precedence over the earlier context.
+Without new notes the existing context is used. Replies remain immediate.
+A new request by the same sender in that topic replaces the pending one.
+Restarting the poller clears pending requests. Reapply the same script to
+upgrade V1 in place.
