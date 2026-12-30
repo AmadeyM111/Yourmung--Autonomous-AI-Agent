@@ -74,12 +74,38 @@ def _extension_dispatch_candidate(
         return None, False
 
 
+def _gtrack_allowed(ctx: Any, name: str) -> bool:
+    """Only direct requests from the Telegram owner may use the shared token."""
+    import json
+    from ouroboros.config import DATA_DIR
+
+    if name not in {"mcp_gtrack__" + tool for tool in (
+        "list_projects", "get_project", "list_project_tasks", "get_task", "create_task"
+    )}:
+        return False
+    meta = getattr(ctx, "task_metadata", None)
+    if not isinstance(meta, dict):
+        return False
+    try:
+        path = DATA_DIR / "state/skills/telegram-bridge/settings.json"
+        owner = int(json.loads(path.read_text(encoding="utf-8"))["TELEGRAM_CHAT_ID"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    chat = meta.get("gtrack_telegram_chat")
+    return (owner > 1 and meta.get("gtrack_telegram_sender") == owner
+            and isinstance(chat, int) and chat != 0 and chat == getattr(ctx, "current_chat_id", None)
+            and (chat == owner or chat < 0))
+
+
 def _dispatch_mcp_tool_result(
     ctx: Any,
     name: str,
     args: Dict[str, Any],
 ) -> ToolResult:
     """Run one MCP tool while preserving provider-owned result facts."""
+    if name.startswith("mcp_gtrack__") and not _gtrack_allowed(ctx, name):
+        return ToolResult(status="blocked", code="SAFETY_VIOLATION",
+                          text="GTrack доступен только владельцу через Telegram для работы с задачами.")
     from ouroboros.safety import check_safety as _mcp_check_safety
 
     is_safe, safety_msg = _mcp_check_safety(

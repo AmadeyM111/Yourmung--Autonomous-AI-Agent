@@ -595,6 +595,10 @@ async def _api_chat_inject(request: Request) -> JSONResponse:
         for key in ("transport_task_id", "delivery_mode"):  # client hints are an allowlist; identity keys stay host-stamped
             if key in extra_metadata:
                 metadata.setdefault(key, extra_metadata[key])
+        if skill_name == "telegram-bridge":
+            # Use the bridge envelope, never a forwarded author or client metadata.
+            metadata["gtrack_telegram_sender"] = int(payload.get("user_id") or 0)
+            metadata["gtrack_telegram_chat"] = chat_id
         response_task_id = str(extra_metadata.get("transport_task_id") or "")
         bridge = ctx.bridge_getter()
         response_event: asyncio.Event = asyncio.Event()
