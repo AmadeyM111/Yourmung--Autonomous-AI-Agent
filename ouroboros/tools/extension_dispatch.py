@@ -80,7 +80,7 @@ def _gtrack_allowed(ctx: Any, name: str) -> bool:
     from ouroboros.config import DATA_DIR
 
     if name not in {"mcp_gtrack__" + tool for tool in (
-        "list_projects", "get_project", "list_project_tasks", "get_task", "create_task"
+        "list_projects", "get_project", "list_project_tasks", "get_task", "create_task", "ingest_message"
     )}:
         return False
     meta = getattr(ctx, "task_metadata", None)
@@ -106,6 +106,15 @@ def _dispatch_mcp_tool_result(
     if name.startswith("mcp_gtrack__") and not _gtrack_allowed(ctx, name):
         return ToolResult(status="blocked", code="SAFETY_VIOLATION",
                           text="GTrack доступен только владельцу через Telegram для работы с задачами.")
+    if name == "mcp_gtrack__ingest_message":
+        # The model cannot select another message, attach a comment or export a chat URL.
+        message_id = ctx.task_metadata.get("gtrack_telegram_message")
+        if (type(message_id) is not int or message_id <= 0
+                or set(args) - {"project_id", "text", "source", "external_id"}
+                or args.get("source") != "telegram"):
+            return ToolResult(status="blocked", code="SAFETY_VIOLATION",
+                              text="Для новой задачи нужен номер исходного сообщения Telegram без ссылки и комментария.")
+        args = {**args, "external_id": f"yourmung:{ctx.current_chat_id}:{message_id}"}
     from ouroboros.safety import check_safety as _mcp_check_safety
 
     is_safe, safety_msg = _mcp_check_safety(

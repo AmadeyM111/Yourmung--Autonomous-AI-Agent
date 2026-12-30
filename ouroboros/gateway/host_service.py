@@ -599,6 +599,7 @@ async def _api_chat_inject(request: Request) -> JSONResponse:
             # Use the bridge envelope, never a forwarded author or client metadata.
             metadata["gtrack_telegram_sender"] = int(payload.get("user_id") or 0)
             metadata["gtrack_telegram_chat"] = chat_id
+            metadata["gtrack_telegram_message"] = extra_metadata.get("telegram_message_id")
         response_task_id = str(extra_metadata.get("transport_task_id") or "")
         bridge = ctx.bridge_getter()
         response_event: asyncio.Event = asyncio.Event()
