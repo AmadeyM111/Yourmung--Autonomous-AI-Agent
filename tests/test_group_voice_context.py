@@ -43,6 +43,7 @@ def test_patch_idempotent():
                 if file_id:
                     if client:
                         if api:
+                            await client.send_chat_action(chat_id, "record_voice")
                             try:
                                 api.log("info", "Transcribing audio via local Whisper backend...")
                             except Exception:
@@ -97,3 +98,36 @@ def test_prior_fallback_and_reply():
     assert "prior" in ctx["_with_voices"](msg, request, set())
     msg["reply_to_message"] = dict(message(1), voice={})
     assert not ctx["_arm_voice"]({}, dict(message=msg), request)
+
+
+def test_voice_retry_and_error_messages():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+
+    sleep = AsyncMock()
+    api = Mock()
+    stt = AsyncMock(return_value="заведи задачу")
+    ctx = dict(asyncio=SimpleNamespace(sleep=sleep), _transcribe_voice=stt)
+    exec(HELPERS, ctx)
+    client = AsyncMock()
+    client.send_chat_action.side_effect = httpx.ConnectError("offline")
+
+    def read(*responses):
+        client.download_file.side_effect = responses
+        return asyncio.run(ctx["_read_voice"](api, client, "test", 1, "ru"))
+
+    failure = httpx.ConnectError("offline")
+    assert read(failure, httpx.ReadTimeout("timeout"), b"audio")[0] == "заведи задачу"
+    assert sleep.await_count == 2
+    stt.assert_awaited_once_with(api, b"audio")
+    assert "скачать" in read(failure, failure, failure)[1]
+    assert "скачать" in read(RuntimeError("missing"))[1]
+    assert "скачать" in read(b"")[1]
+    assert sleep.await_count == 4 and stt.await_count == 1
+    stt.return_value = ""
+    assert read(b"quiet")[1] == "Речь не распознана."
+    stt.side_effect = RuntimeError("unavailable")
+    assert "Ошибка распознавания" in read(b"audio")[1]

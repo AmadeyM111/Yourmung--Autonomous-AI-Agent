@@ -7,12 +7,40 @@ TRANSCRIPTION_DIARIZATION=provider in the operator's Compose environment.
 from pathlib import Path
 import sys
 
-MARKER = "# YOURMUNG_GROUP_VOICE_V2"
+MARKER = "# YOURMUNG_GROUP_VOICE_V3"
 HELPERS = r'''
-# YOURMUNG_GROUP_VOICE_V2
+# YOURMUNG_GROUP_VOICE_V3
 import json as _voice_json
 import re as _voice_re
 import time as _voice_time
+
+async def _read_voice(api, client, file_id, chat_id, lang):
+    import httpx
+    ru = lang == "ru"
+    for attempt in range(3):
+        try:
+            audio = await client.download_file(file_id)
+            if not audio:
+                raise ValueError("empty file")
+            break
+        except Exception as exc:
+            api.log("warning", f"Voice download {attempt+1}: {type(exc).__name__}")
+            if attempt == 2 or not isinstance(exc, httpx.TransportError):
+                return "", ("Не удалось скачать голосовое. Перешлите его ещё раз." if ru else
+                            "Voice download failed. Please resend.")
+            await asyncio.sleep(2**attempt)
+    try:
+        await client.send_chat_action(chat_id, "typing")
+    except Exception as exc:
+        api.log("warning", f"Voice typing: {type(exc).__name__}")
+    try:
+        text = await _transcribe_voice(api, audio)
+    except Exception as exc:
+        api.log("error", f"Voice recognition: {type(exc).__name__}")
+        return "", ("Ошибка распознавания. Повторите позже." if ru else
+                    "Transcription failed. Please retry later.")
+    return text, ("Речь не распознана." if ru else "No speech detected.")
+
 
 # Kept in the poller process only. No raw audio or transcript log.
 _recent_voice = {}
@@ -126,11 +154,7 @@ def _with_voices(message, request, ids=None):
 
 '''
 
-VOICE = r'''                                voice_text = await _transcribe_voice(api, ogg_bytes)
-                            except Exception as exc:
-                                api.log("error", f"Voice transcription failed: {type(exc).__name__}")
-                                voice_text = ""
-
+VOICE = r'''                            voice_text, voice_error = await _read_voice(api, client, file_id, chat_id, lang)
                             if chat_id < 0 and _collect_voice(waiting, message):
                                 _remember_voice(message, voice_text or "")
                                 continue
@@ -138,7 +162,7 @@ VOICE = r'''                                voice_text = await _transcribe_voice
                                 if chat_id < 0:
                                     _remember_voice(message, "")
                                 else:
-                                    await client.send_message(chat_id, _LOCALIZED_TEXTS[lang]["blank_voice"])
+                                    await client.send_message(chat_id, voice_error)
                                 continue
                             text = voice_text
                             if chat_id < 0 and not _explicitly_named(text):
@@ -178,6 +202,12 @@ def patch(source):
     audio = "                    document_meta = message.get(\"document\") or {}"
     start = '                                api.log("info", "Transcribing audio via local Whisper backend...")'
     end = "                    # Translate commands to safe natural-language text."
+    record = '                            await client.send_chat_action(chat_id, "record_voice")'
+    if "# YOURMUNG_GROUP_VOICE_V2" in source:
+        a = source.index("# YOURMUNG_GROUP_VOICE_V2")
+        result = source[:a] + HELPERS + source[source.index(anchor):]
+        result = result[:result.index(record)] + VOICE + result[result.index(end):]
+        return checked(result)
     if "# YOURMUNG_GROUP_VOICE_V1" in source:
         a = source.index("# YOURMUNG_GROUP_VOICE_V1")
         source = source[:a] + source[source.index(anchor):]
@@ -191,13 +221,17 @@ def patch(source):
     for snippet in (anchor, audio, start, end, poll, loop, init):
         if source.count(snippet) != 1:
             raise ValueError(f"Unknown Telegram bridge layout at {snippet.strip()}")
-    result = source[:source.index(start)] + VOICE + source[source.index(end):]
+    result = source[:source.index(record)] + VOICE + source[source.index(end):]
     if "# OUROBOROS_GROUP_NAME_GATE" in result:
         raise ValueError("Use the installed bridge source, not a modified import cache")
     result = result.replace(anchor, HELPERS + anchor).replace(audio, GATE + audio)
     result = result.replace(init, init + "\n        waiting = {}")
     result = result.replace(poll, "                updates = await _poll_voice(client, offset, waiting)")
     result = result.replace(loop, "                for update in _with_due(updates, waiting, max_updates):")
+    return checked(result)
+
+
+def checked(result):
     compile(result, "plugin.py", "exec")
     if len(result.encode()) > 65536:
         raise ValueError("Bridge exceeds review size limit")
