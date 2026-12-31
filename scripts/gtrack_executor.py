@@ -73,15 +73,20 @@ async def draft(task):
 
 async def cycle(session, generate=draft):
     queue = await invoke(session, QUEUE)
-    item = next((row for row in queue["items"] if row.get("status") == "todo"), None)
-    if item is None:
+    # GTrack returns only actionable assignments, including interrupted work.
+    # An acknowledged claim contains no task text.
+    if not queue["items"]:
         return "idle"
+    item = queue["items"][0]
     task_id = str(UUID(item["id"]))
+    content = {field: item[field] for field in ("title", "description")}
+    if not isinstance(content["title"], str) or not content["title"].strip():
+        raise ValueError("Missing task title")
     task = await invoke(session, CLAIM, task_id=task_id)
     if task.get("id") != task_id or task.get("status") != "in_progress":
         raise RuntimeError("Claim not confirmed")
     try:
-        answer = (await generate(task)).strip()
+        answer = (await generate(content)).strip()
         if not answer or len(answer) > 4000:
             raise ValueError("Invalid answer")
     except Exception:
